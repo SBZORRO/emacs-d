@@ -216,6 +216,8 @@
   (windmove-default-keybindings))
 
 (use-package dired
+  :custom
+  (dired-listing-switches "-Al")
   :config
   ;; dired - reuse current buffer by pressing 'a'
   (put 'dired-find-alternate-file 'disabled nil)
