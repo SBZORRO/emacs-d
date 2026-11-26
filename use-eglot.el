@@ -129,6 +129,7 @@
 
   ;; Info buffers to the right
   (dape-buffer-window-arrangement 'right)
+  (dape-inlay-hints nil)
   ;; Info buffers like gud (gdb-mi)
   ;; (dape-buffer-window-arrangement 'gud)
   ;; (dape-info-hide-mode-line nil)

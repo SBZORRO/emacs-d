@@ -3,7 +3,7 @@
 (require 'eglot)
 (require 'dape)
 
-(defconst eglot-java-filename-build-maven "pom.xml" "Maven build file name.")
+(defconst eglot-java-pom "pom.xml" "Maven build file name.")
 
 (defcustom eglot-jdtls-java-home
   (expand-file-name ".." (file-name-directory (file-chase-links (executable-find "javac"))))
@@ -78,18 +78,13 @@ return the first one."
 
 (defun eglot-jdtls--launcher-jars (plugins)
   "Return full paths to Equinox launcher JARs in PLUGINS."
-  (directory-files plugins t
-                   "\\`org\\.eclipse\\.equinox\\.launcher_.*\\.jar\\'"))
+  (directory-files plugins t "\\`org\\.eclipse\\.equinox\\.launcher_.*\\.jar\\'"))
 
 (defun eglot-jdtls--workspace-dir ()
   "Return and create the current project's JDTLS workspace directory."
-  (let* ((root (directory-file-name
-                (file-truename
-                 (project-root (eglot--current-project)))))
+  (let* ((root (directory-file-name (file-truename (project-root (eglot--current-project)))))
          (name (file-name-nondirectory root))
-         (workspace (expand-file-name
-                     (concat name "-" (md5 root))
-                     eglot-jdtls-data-dir)))
+         (workspace (expand-file-name (concat name "-" (md5 root)) eglot-jdtls-data-dir)))
     (make-directory workspace t)
     workspace))
 
@@ -123,48 +118,56 @@ return the first one."
   "Download a file from a URL at SOURCE-URL and save it to file at DEST-LOCATION."
   (let* ((dest-dir     (file-name-directory dest-location))
          (dest-abspath (expand-file-name dest-location)))
-    (unless (file-exists-p dest-dir)
-      (make-directory dest-dir t))
+    (unless (file-exists-p dest-dir) (make-directory dest-dir t))
     (message "Downloading %s\n to %s." source-url dest-abspath)
     (url-copy-file  source-url dest-abspath t)))
 
 (defun eglot-jdtls--check-jdtls-ver ()
   "Return non-nil if JDTLS is current; missing metadata means unknown."
   (when (file-readable-p eglot-jdtls-dl-metadata-filename)
-    (let* ((lines (with-temp-buffer
-                    (insert-file-contents eglot-jdtls-dl-metadata-filename)
-                    (split-string (buffer-string) "\n" t)))
-           (first (car lines))
-           (buf (url-retrieve-synchronously eglot-jdtls-dl-metadata-url t t 10))
-           (meta (with-current-buffer buf
-                   (goto-char (point-min))
-                   ;; Headers end at blank line
-                   (re-search-forward "\r?\n\r?\n" nil 'noerror)
-                   (buffer-substring-no-properties (point) (point-max)))))
-      (kill-buffer buf)
-      (message "first:%s" first)
-      (message "meta:%s" meta)
-      (equal (string-trim meta) (string-trim first)))))
+    (equal
+     (with-temp-buffer
+       (insert-file-contents eglot-jdtls-dl-metadata-filename)
+       (string-trim (buffer-string)))
+     (with-temp-buffer
+       (url-insert-file-contents eglot-jdtls-dl-metadata-url)
+       (string-trim (buffer-string))))))
 
 (defun eglot-jdtls--upgrade-lsp-server ()
-  "Back up JDTLS, upgrade, and restore on failure.
-Stop JDTLS before upgrading.  Keep the backup after a successful upgrade."
+  "Back up the JDTLS archive under the filename in latest.txt, then reinstall.
+Stop JDTLS before upgrading.  Keep the backup for manual recovery."
+  (interactive)
   (unless (eglot-jdtls--check-jdtls-ver)
-    (let* ((install-dir (directory-file-name
-                         (expand-file-name eglot-jdtls-install-dir)))
-           (backup-dir (make-temp-name (concat install-dir ".backup-"))))
-      (rename-file install-dir backup-dir)
-      (condition-case err
-          (progn
-            (make-directory install-dir t)
-            (eglot-jdtls--install-lsp-server)
-            (message "JDTLS upgraded; backup kept at %s." backup-dir))
-        ((error quit)
-         (let ((inhibit-quit t))
-           (when (file-exists-p install-dir)
-             (delete-directory install-dir t))
-           (rename-file backup-dir install-dir))
-         (signal (car err) (cdr err)))))))
+    (let* ((install-dir (directory-file-name eglot-jdtls-install-dir))
+           (backup-file
+            (expand-file-name
+             (with-temp-buffer
+               (insert-file-contents eglot-jdtls-dl-metadata-filename)
+               (string-trim (buffer-string)))
+             (file-name-directory install-dir))))
+      (copy-file eglot-jdtls-dl-snapshots-filename backup-file)
+      (message "JDTLS archive backed up to %s." backup-file)
+      (delete-directory install-dir t)
+      (eglot-jdtls--install-lsp-server))))
+
+(defun eglot-jdtls-clear-backups ()
+  "Delete versioned JDTLS backup archives beside the installation directory."
+  (interactive)
+  (let ((files (directory-files
+                (file-name-directory (directory-file-name eglot-jdtls-install-dir))
+                t "\\`jdt-language-server-[0-9].*\\.tar\\.gz\\'")))
+    (mapc #'delete-file files)
+    (message "Removed %d JDTLS backup archive(s)." (length files))))
+
+(defun eglot-jdtls--validate-installation ()
+  "Signal an error if the JDTLS launcher or configuration is missing."
+  (let ((plugins (expand-file-name "plugins" eglot-jdtls-install-dir)))
+    (unless
+        (and (file-directory-p plugins)
+             (cl-some #'file-readable-p (eglot-jdtls--launcher-jars plugins))
+             (file-readable-p
+              (expand-file-name "config.ini" eglot-jdtls-config-dir)))
+      (error "JDTLS installation is missing its launcher or config.ini"))))
 
 (defun eglot-jdtls--install-lsp-server ()
   "Install the Eclipse JDT LSP server.
@@ -173,26 +176,18 @@ DESTINATION-DIR is the directory where the LSP server will be installed."
   (eglot-jdtls--download-file eglot-jdtls-dl-snapshots-url eglot-jdtls-dl-snapshots-filename)
   (eglot-jdtls--download-file eglot-jdtls-dl-metadata-url eglot-jdtls-dl-metadata-filename)
   (message "Extracting Eclipse JDT LSP archive, please wait...")
-  (unless (eq 0 (call-process "tar" nil "*tar*" t "zxvf"
-                              eglot-jdtls-dl-snapshots-filename
-                              "-C" eglot-jdtls-install-dir))
-    (error "JDTLS extraction failed; see *tar* buffer"))
-  (let ((plugins (expand-file-name "plugins" eglot-jdtls-install-dir)))
-    (unless (and (file-directory-p plugins)
-                 (cl-some #'file-readable-p
-                          (eglot-jdtls--launcher-jars plugins))
-                 (file-readable-p
-                  (expand-file-name "config.ini" eglot-jdtls-config-dir)))
-      (error "JDTLS installation is missing its launcher or config.ini")))
+  (call-process "tar" nil "*tar*" t "zxvf" eglot-jdtls-dl-snapshots-filename "-C" eglot-jdtls-install-dir)
+  (eglot-jdtls--validate-installation)
   (message "Eclipse JDT LSP server installed in folder \n\"%s\"." eglot-jdtls-install-dir))
 
 (defun eglot-jdtls--ensure ()
   "Install the LSP server as needed and then turn-on eglot."
-  (unless (file-exists-p (expand-file-name eglot-jdtls-install-dir))
+  (unless (file-exists-p eglot-jdtls-install-dir)
     (eglot-jdtls--install-lsp-server))
-  (add-to-list 'eglot-server-programs
-               '((java-mode java-ts-mode) . eglot-jdtls--contact))
-  (eglot-ensure))
+  (add-to-list 'eglot-server-programs '((java-mode java-ts-mode) . eglot-jdtls--contact))
+  ;; This prevents opening cached files like SpringApplication-xxxx.java from starting a separate JDTLS server for share/jdt-sources/. They should use the originating project’s server for navigation.
+  (unless (and buffer-file-name (eglot-jdtls--cached-source-uri buffer-file-name))
+    (eglot-ensure)))
 
 (defun eglot-jdtls-project-refresh ()
   "Ask JDTLS to reload Maven configuration and incrementally build its workspace.
@@ -200,21 +195,20 @@ Save changes to pom.xml before running this command."
   (interactive)
   (let* ((server (or (eglot-current-server) (eglot-java--find-server)
                      (user-error "No JDTLS server is available")))
-         (root (or (locate-dominating-file default-directory
-                                           eglot-java-filename-build-maven)
+         (root (or (locate-dominating-file default-directory eglot-java-pom)
                    (user-error "No pom.xml found above %s" default-directory))))
     (jsonrpc-notify
-     server :java/projectConfigurationUpdate
-     (list :uri (eglot-path-to-uri
-                 (expand-file-name eglot-java-filename-build-maven root))))
+     server
+     :java/projectConfigurationUpdate
+     (list :uri (eglot-path-to-uri (expand-file-name eglot-java-pom root))))
     (jsonrpc-async-request
-     server :java/buildWorkspace (vector :json-false)
+     server
+     :java/buildWorkspace
+     (vector :json-false)
      :timeout 120
-     :success-fn
-     (lambda (status)
-       (message "JDTLS workspace build for %s: %s" root status)))
+     :success-fn (lambda (status)
+                   (message "JDTLS workspace build for %s: %s" root status)))
     (message "Requested JDTLS project refresh and workspace build for %s" root)))
-
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;
@@ -248,77 +242,34 @@ Save changes to pom.xml before running this command."
   "JDTLS class URIs currently being fetched, to prevent recursive requests.")
 
 (defun eglot-jdtls--class-cache-file (uri)
-  "Return a distinct local cache filename for JDTLS URI.
-Use the class name and MD5 of the complete URI, including its query,
-so classes from different libraries or projects get distinct cache files."
+  "Return a local cache filename for JDTLS URI.
+Use the class name and the first five MD5 characters of the complete URI."
   (let* ((path (car (split-string uri "?")))
          (base (file-name-base (car (last (split-string path "/" t)))))
          (safe-base (replace-regexp-in-string "[^[:alnum:]_$-]" "_" base)))
     (expand-file-name
-     (format "%s-%s.java" safe-base (secure-hash 'md5 uri))
+     (format "%s__%s.java" safe-base (substring (secure-hash 'md5 uri) 0 5))
      eglot-jdtls-class-cache-dir)))
 
 (defun eglot-jdtls--class-source-file (uri)
-  "Fetch source text for URI once and return its read-only local file.
-Cache the text in a .java file and preserve the original JDTLS URI in a
-.metadata sidecar file for subsequent navigation requests."
-  (let ((file (eglot-jdtls--class-cache-file uri)))
+  "Cache URI as a read-only source file with a .metadata URI sidecar."
+  (let* ((file (eglot-jdtls--class-cache-file uri))
+         (metadata (concat file ".metadata")))
     (unless (file-readable-p file)
       (when (member uri eglot-jdtls--fetching-class-uris)
         (error "Recursive JDTLS class source request: %s" uri))
-      (let*
-          ((eglot-jdtls--fetching-class-uris
-            (cons uri eglot-jdtls--fetching-class-uris))
-           (server (or (eglot-current-server) (eglot-java--find-server))))
-        (unless server
-          (user-error "No JDTLS server is available for this class source"))
-        (let
-            ((content
-              (jsonrpc-request
-               server
-               :java/classFileContents (list :uri uri)
-               :timeout 10)))
-          (unless (stringp content)
-            (error "JDTLS returned no class source for %s" uri))
-          (make-directory (file-name-directory file) t)
-          (with-temp-file file (insert content))
-          (set-file-modes file #o444))))
-    ;; Retain the server's document identity when Emacs visits the cache file.
-    (let ((metadata (concat file ".metadata")))
-      (unless (file-readable-p metadata)
-        (with-temp-file metadata (insert uri))))
+      (let* ((eglot-jdtls--fetching-class-uris (cons uri eglot-jdtls--fetching-class-uris))
+             (server (or (eglot-current-server) (eglot-java--find-server)
+                         (user-error "No JDTLS server is available for this class source")))
+             (content (jsonrpc-request server :java/classFileContents (list :uri uri) :timeout 10)))
+        (unless (stringp content)
+          (error "JDTLS returned no class source for %s" uri))
+        (make-directory (file-name-directory file) t)
+        (with-temp-file file (insert content))
+        (set-file-modes file #o444)))
+    (unless (file-readable-p metadata)
+      (with-temp-file metadata (insert uri)))
     file))
-
-(defun eglot-java--jdt-uri-handler (operation &rest arguments)
-  "Perform file OPERATION on local read-only sources for `jdt://' URIs.
-Make Emacs file operations work with these virtual documents by replacing
-URI arguments in ARGUMENTS with cached source paths and calling OPERATION."
-  (when
-      (memq operation
-            '(write-region
-              delete-file
-              rename-file
-              add-name-to-file
-              make-symbolic-link
-              set-file-modes
-              set-file-times))
-    (signal 'file-error (list "JDTLS class sources are read-only")))
-  (cond
-   ((eq operation 'file-remote-p) nil)
-   ;; Name normalization must not start another synchronous LSP request.
-   ((eq operation 'expand-file-name) (car arguments))
-   (t
-    (let
-        ((local-arguments
-          (mapcar
-           (lambda (argument)
-             (if (and (stringp argument) (string-prefix-p "jdt://" argument))
-                 (eglot-jdtls--class-source-file argument)
-               argument))
-           arguments)))
-      (apply operation local-arguments)))))
-
-(add-to-list 'file-name-handler-alist '("\\`jdt://" . eglot-java--jdt-uri-handler))
 
 (defun eglot-jdtls--cached-source-uri (path)
   "Read the original JDTLS URI associated with cached source PATH.
@@ -352,6 +303,29 @@ Use that URI for outgoing requests so navigation can continue into parent
 classes and constructors.  Delegate other paths and OPTIONS to CONVERT."
   (or (eglot-jdtls--cached-source-uri path)
       (apply convert path options)))
+
+(defun eglot-java--jdt-uri-handler (operation &rest arguments)
+  "Perform file OPERATION on local read-only sources for `jdt://' URIs.
+Make Emacs file operations work with these virtual documents by replacing
+URI arguments in ARGUMENTS with cached source paths and calling OPERATION."
+  (when (memq operation '(write-region delete-file rename-file add-name-to-file make-symbolic-link set-file-modes set-file-times))
+    (signal 'file-error (list "JDTLS class sources are read-only")))
+  (cond
+   ((eq operation 'file-remote-p) nil)
+   ;; Name normalization must not start another synchronous LSP request.
+   ((eq operation 'expand-file-name) (car arguments))
+   (t
+    (let
+        ((local-arguments
+          (mapcar
+           (lambda (argument)
+             (if (and (stringp argument) (string-prefix-p "jdt://" argument))
+                 (eglot-jdtls--class-source-file argument)
+               argument))
+           arguments)))
+      (apply operation local-arguments)))))
+
+(add-to-list 'file-name-handler-alist '("\\`jdt://" . eglot-java--jdt-uri-handler))
 
 (advice-add 'eglot-uri-to-path :around #'eglot-jdtls--uri-to-path)
 (advice-add 'eglot-path-to-uri :around #'eglot-jdtls--path-to-uri)
@@ -413,7 +387,7 @@ The %s placeholder is replaced with `eglot-jdtls-debug-bundle-name'."
           (cons root
                 (mapcar #'file-name-directory
                         (append
-                         (file-expand-wildcards (concat root "/*/" eglot-java-filename-build-maven))
+                         (file-expand-wildcards (concat root "/*/" eglot-java-pom))
                          (file-expand-wildcards (concat root "/.project")))))))
     (vconcat (cl-delete-duplicates (mapcar #'eglot--path-to-uri folders) :test #'string=))))
 

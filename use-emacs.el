@@ -8,6 +8,7 @@
 
 (use-package emacs
   ;; :bind* ("<C-return>" . other-window)
+  :hook (prog-mode . display-line-numbers-mode)
   :custom
   ;; C source code
   (auto-hscroll-mode t)
@@ -96,7 +97,7 @@
   (completion-auto-select 'second-tab)
 
   ;; display-line-numbers.el
-  (global-display-line-numbers-mode t)
+  (global-display-line-numbers-mode nil)
 
   ;; display-fill-column-indicator
   (global-display-fill-column-indicator-mode t)
