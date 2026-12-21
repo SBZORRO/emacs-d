@@ -10,6 +10,7 @@
   (eglot-extend-to-xref t)
   (eglot-report-progress 'messages)
   (eglot-completion-replace-semantics nil)
+  (eglot-ignored-server-capabilities '(:documentOnTypeFormattingProvider))
   :config
   ;; (fset #'jsonrpc--log-event #'ignore)
   ;; (setq eglot-report-perogress nil)
