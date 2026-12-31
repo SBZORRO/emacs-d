@@ -165,3 +165,6 @@
 [submodule "site-lisp/dired-sidebar"]
 	path = site-lisp/dired-sidebar
 	url = git@github.com:jojojames/dired-sidebar.git
+[submodule "site-lisp/vlfi"]
+	path = site-lisp/vlfi
+	url = git@github.com:m00natic/vlfi.git
